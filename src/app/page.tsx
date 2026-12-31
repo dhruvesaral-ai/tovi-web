@@ -232,9 +232,12 @@ export default function AdminDashboard() {
       <aside className="w-full md:w-64 shrink-0 bg-white border-b md:border-b-0 md:border-r border-[#E7E5E0] flex flex-col">
         <div className="px-6 py-5 border-b border-[#E7E5E0]">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-[#0F5C5C] text-white flex items-center justify-center font-semibold text-lg">
-              T
-            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/tovi-logo.png"
+              alt="Tovi logo"
+              className="w-10 h-10 rounded-xl shrink-0"
+            />
             <div>
               <h1 className="font-semibold text-base tracking-tight text-[#1C1917]">
                 Tovi Admin
