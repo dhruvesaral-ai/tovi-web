@@ -23,6 +23,7 @@ type Tab =
   | 'simulator';
 
 interface OverviewPayload {
+  storage?: 'postgres' | 'json';
   gemini: {
     configured: boolean;
     model: string;
@@ -560,6 +561,20 @@ export default function AdminDashboard() {
                 {data.auth.msg91Enabled
                   ? 'MSG91 OTP Live'
                   : 'OTP Disabled (Any 4 digits)'}
+              </span>
+            </div>
+          )}
+          {data?.storage && (
+            <div className="flex items-center gap-2">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  data.storage === 'postgres' ? 'bg-emerald-500' : 'bg-stone-400'
+                }`}
+              />
+              <span className="text-[11px] text-[#57534E]">
+                {data.storage === 'postgres'
+                  ? 'PostgreSQL + pgvector'
+                  : 'Local JSON Store'}
               </span>
             </div>
           )}

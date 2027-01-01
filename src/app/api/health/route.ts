@@ -1,6 +1,7 @@
 import { getAuthConfig } from '@/lib/auth';
 import { getGeminiConfig } from '@/lib/gemini';
 import { jsonOk, optionsResponse } from '@/lib/http';
+import { getStorageBackend } from '@/lib/store';
 
 export async function OPTIONS() {
   return optionsResponse();
@@ -12,6 +13,7 @@ export async function GET() {
   return jsonOk({
     status: 'ok',
     service: 'tovi-web-backend',
+    storage: getStorageBackend(),
     mode: gemini.configured ? 'gemini' : 'demo',
     gemini,
     auth: {

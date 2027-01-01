@@ -14,9 +14,8 @@ export async function GET(req: Request) {
 
   const { searchParams } = new URL(req.url);
   const requestedUserId = searchParams.get('userId')?.trim() || undefined;
-  const effectiveUserId =
-    auth.role === 'admin' ? requestedUserId : auth.sub;
-  const memories = listMemories(effectiveUserId).map(stripEmbedding);
+  const effectiveUserId = auth.role === 'admin' ? requestedUserId : auth.sub;
+  const memories = (await listMemories(effectiveUserId)).map(stripEmbedding);
   return jsonOk({ memories });
 }
 
@@ -40,7 +39,7 @@ export async function POST(req: Request) {
       auth.role === 'admin' && body.userId?.trim()
         ? body.userId.trim()
         : auth.sub;
-    upsertUser({ id: userId });
+    await upsertUser({ id: userId });
 
     const subject = body.subject?.trim() || text.slice(0, 32);
     const keywords = Array.isArray(body.keywords)
@@ -50,7 +49,7 @@ export async function POST(req: Request) {
       `${subject}. ${text}. ${keywords.join(', ')}`,
     );
 
-    const memory = addMemory({
+    const memory = await addMemory({
       userId,
       category: body.category || 'other',
       subject,

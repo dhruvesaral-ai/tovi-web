@@ -14,12 +14,12 @@ export async function DELETE(
   if (error) return error;
 
   const { id } = await context.params;
-  const existing = getMemoryById(id);
+  const existing = await getMemoryById(id);
   if (!existing) return jsonError('Memory not found.', 404);
   if (auth.role !== 'admin' && existing.userId !== auth.sub) {
     return jsonError('Forbidden.', 403);
   }
 
-  deleteMemory(id);
+  await deleteMemory(id);
   return jsonOk({ deleted: true, id });
 }

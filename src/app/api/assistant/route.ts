@@ -12,14 +12,17 @@ import {
   appendConversation,
   attachMemoryPhoto,
   getMemoryById,
-  listMemories,
   listReminders,
   savePhotoFile,
-  searchMemoriesHybrid,
+  searchMemoriesForUser,
   stripEmbedding,
   upsertUser,
 } from '@/lib/store';
-import type { AssistantRequest, AssistantResponse, SupportedLanguage } from '@/lib/types';
+import type {
+  AssistantRequest,
+  AssistantResponse,
+  SupportedLanguage,
+} from '@/lib/types';
 
 export async function OPTIONS() {
   return optionsResponse();
@@ -31,8 +34,6 @@ export async function POST(req: Request) {
 
   try {
     const body = (await req.json()) as AssistantRequest;
-    // Regular users are strictly scoped to their verified token identity.
-    // Only admins (e.g., Live Test simulator) may target another userId.
     const userId =
       auth.role === 'admin' && body.userId?.trim()
         ? body.userId.trim()
@@ -46,7 +47,7 @@ export async function POST(req: Request) {
       return jsonError('Please provide voice, text, or a photo.');
     }
 
-    const user = upsertUser({
+    const user = await upsertUser({
       id: userId,
       name: body.userName,
       preferredLanguage: language,
@@ -55,9 +56,8 @@ export async function POST(req: Request) {
     const geminiConfig = getGeminiConfig();
     const mode: 'gemini' | 'demo' = geminiConfig.configured ? 'gemini' : 'demo';
 
-    // Fast path: user is attaching a photo to the memory Tovi just saved
     if (body.attachToMemoryId && body.imageBase64) {
-      const targetMemory = getMemoryById(body.attachToMemoryId);
+      const targetMemory = await getMemoryById(body.attachToMemoryId);
       if (!targetMemory) {
         return jsonError('Memory not found.', 404);
       }
@@ -69,20 +69,20 @@ export async function POST(req: Request) {
         body.imageBase64,
         body.imageMimeType || 'image/jpeg',
       );
-      const updated = attachMemoryPhoto(body.attachToMemoryId, photoUrl);
+      const updated = await attachMemoryPhoto(body.attachToMemoryId, photoUrl);
       if (updated) {
         const reply =
           user.preferredLanguage === 'en'
             ? 'Perfect! I attached this photo to your note so you can recognize it easily.'
             : 'Bahut badhiya! Maine yeh photo bhi aapki baat ke saath save kar li.';
-        appendConversation({
+        await appendConversation({
           userId: user.id,
           role: 'user',
           text: '[Photo attached]',
           intent: 'SAVE_MEMORY',
           mode,
         });
-        appendConversation({
+        await appendConversation({
           userId: user.id,
           role: 'assistant',
           text: reply,
@@ -114,7 +114,7 @@ export async function POST(req: Request) {
 
     const userTranscript =
       parsed.transcript || text || (hasImage ? '[Photo]' : '[Voice message]');
-    appendConversation({
+    await appendConversation({
       userId: user.id,
       role: 'user',
       text: userTranscript,
@@ -140,7 +140,7 @@ export async function POST(req: Request) {
       const embeddingText = `${memDraft.subject}. ${memDraft.summary}. ${memDraft.keywords.join(', ')}`;
       const embedding = await generateEmbedding(embeddingText);
 
-      const saved = addMemory({
+      const saved = await addMemory({
         userId: user.id,
         category: memDraft.category,
         subject: memDraft.subject,
@@ -155,14 +155,15 @@ export async function POST(req: Request) {
           body.imageBase64,
           body.imageMimeType || 'image/jpeg',
         );
-        const withPhoto = attachMemoryPhoto(saved.id, photoUrl) ?? saved;
+        const withPhoto =
+          (await attachMemoryPhoto(saved.id, photoUrl)) ?? saved;
         response.savedMemory = stripEmbedding(withPhoto);
         response.suggestPhoto = false;
       } else {
         response.savedMemory = stripEmbedding(saved);
       }
     } else if (parsed.intent === 'SET_REMINDER' && parsed.reminder) {
-      const created = addReminder({
+      const created = await addReminder({
         userId: user.id,
         title: parsed.reminder.title,
         speakText: parsed.reminder.speakText,
@@ -171,10 +172,14 @@ export async function POST(req: Request) {
       });
       response.createdReminder = created;
     } else if (parsed.intent === 'ASK_MEMORY') {
-      const allMemories = listMemories(user.id);
       const query = parsed.searchQuery || userTranscript;
       const queryEmbedding = await generateEmbedding(query);
-      const matched = searchMemoriesHybrid(allMemories, query, queryEmbedding, 8);
+      const matched = await searchMemoriesForUser(
+        user.id,
+        query,
+        queryEmbedding,
+        8,
+      );
       const reply = await answerMemoryQuestionWithGemini({
         question: userTranscript,
         language: user.preferredLanguage,
@@ -184,7 +189,7 @@ export async function POST(req: Request) {
       response.reply = reply;
       response.matchedMemories = matched.map(stripEmbedding);
     } else if (parsed.intent === 'LIST_REMINDERS') {
-      const upcoming = listReminders(user.id).filter(
+      const upcoming = (await listReminders(user.id)).filter(
         (r) => r.status === 'scheduled',
       );
       response.upcomingReminders = upcoming;
@@ -205,7 +210,7 @@ export async function POST(req: Request) {
       }
     }
 
-    appendConversation({
+    await appendConversation({
       userId: user.id,
       role: 'assistant',
       text: response.reply,

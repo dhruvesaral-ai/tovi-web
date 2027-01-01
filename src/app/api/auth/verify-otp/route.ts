@@ -1,10 +1,10 @@
 import {
   attachSessionCookie,
   isAdminPhone,
+  normalizePhone,
   signAuthToken,
   verifyOtp,
 } from '@/lib/auth';
-import { normalizePhone } from '@/lib/auth';
 import { jsonError, jsonOk, optionsResponse } from '@/lib/http';
 import { findOrCreateUserByPhone } from '@/lib/store';
 import type { SupportedLanguage } from '@/lib/types';
@@ -33,7 +33,7 @@ export async function POST(req: Request) {
     }
 
     const role = isAdminPhone(normalized) ? 'admin' : 'user';
-    const user = findOrCreateUserByPhone(normalized, {
+    const user = await findOrCreateUserByPhone(normalized, {
       name: body.name,
       preferredLanguage: body.language,
       role,

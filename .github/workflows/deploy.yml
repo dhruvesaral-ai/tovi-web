@@ -79,6 +79,9 @@ jobs:
             git reset --hard origin/main
 
             yarn install --frozen-lockfile
+            if [ -f .env ] && grep -q '^DATABASE_URL=.' .env; then
+              yarn prisma migrate deploy
+            fi
             yarn build
 
             if pm2 describe tovi-web >/dev/null 2>&1; then

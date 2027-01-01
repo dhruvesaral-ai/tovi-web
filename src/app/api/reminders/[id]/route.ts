@@ -19,7 +19,7 @@ export async function PATCH(
   if (error) return error;
 
   const { id } = await context.params;
-  const existing = getReminderById(id);
+  const existing = await getReminderById(id);
   if (!existing) return jsonError('Reminder not found.', 404);
   if (auth.role !== 'admin' && existing.userId !== auth.sub) {
     return jsonError('Forbidden.', 403);
@@ -36,7 +36,7 @@ export async function PATCH(
     if (!body.status || !allowed.includes(body.status)) {
       return jsonError('Invalid status.');
     }
-    const updated = updateReminderStatus(id, body.status);
+    const updated = await updateReminderStatus(id, body.status);
     if (!updated) return jsonError('Reminder not found.', 404);
     return jsonOk({ reminder: updated });
   } catch (err) {
@@ -52,12 +52,12 @@ export async function DELETE(
   if (error) return error;
 
   const { id } = await context.params;
-  const existing = getReminderById(id);
+  const existing = await getReminderById(id);
   if (!existing) return jsonError('Reminder not found.', 404);
   if (auth.role !== 'admin' && existing.userId !== auth.sub) {
     return jsonError('Forbidden.', 403);
   }
 
-  deleteReminder(id);
+  await deleteReminder(id);
   return jsonOk({ deleted: true, id });
 }

@@ -19,7 +19,7 @@ export async function POST(
   if (error) return error;
 
   const { id } = await context.params;
-  const existing = getMemoryById(id);
+  const existing = await getMemoryById(id);
   if (!existing) return jsonError('Memory not found.', 404);
   if (auth.role !== 'admin' && existing.userId !== auth.sub) {
     return jsonError('Forbidden.', 403);
@@ -38,7 +38,7 @@ export async function POST(
       body.imageBase64,
       body.imageMimeType || 'image/jpeg',
     );
-    const updated = attachMemoryPhoto(id, photoUrl);
+    const updated = await attachMemoryPhoto(id, photoUrl);
     if (!updated) {
       return jsonError('Memory not found.', 404);
     }

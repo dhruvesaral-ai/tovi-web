@@ -22,7 +22,7 @@ export async function GET(req: Request) {
     });
   }
 
-  const user = getUserById(auth.sub);
+  const user = await getUserById(auth.sub);
   if (!user) {
     return jsonError('User account not found. Please log in again.', 401);
   }

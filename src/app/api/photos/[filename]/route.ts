@@ -11,7 +11,7 @@ export async function GET(
   if (error) return error;
 
   const { filename } = await context.params;
-  const ownerMemory = getMemoryByPhotoFilename(filename);
+  const ownerMemory = await getMemoryByPhotoFilename(filename);
   if (ownerMemory && auth.role !== 'admin' && ownerMemory.userId !== auth.sub) {
     return jsonError('Forbidden.', 403);
   }

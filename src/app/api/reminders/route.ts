@@ -13,9 +13,8 @@ export async function GET(req: Request) {
 
   const { searchParams } = new URL(req.url);
   const requestedUserId = searchParams.get('userId')?.trim() || undefined;
-  const effectiveUserId =
-    auth.role === 'admin' ? requestedUserId : auth.sub;
-  return jsonOk({ reminders: listReminders(effectiveUserId) });
+  const effectiveUserId = auth.role === 'admin' ? requestedUserId : auth.sub;
+  return jsonOk({ reminders: await listReminders(effectiveUserId) });
 }
 
 export async function POST(req: Request) {
@@ -37,9 +36,9 @@ export async function POST(req: Request) {
       auth.role === 'admin' && body.userId?.trim()
         ? body.userId.trim()
         : auth.sub;
-    upsertUser({ id: userId });
+    await upsertUser({ id: userId });
 
-    const reminder = addReminder({
+    const reminder = await addReminder({
       userId,
       title: body.title.trim(),
       speakText: body.speakText?.trim() || body.title.trim(),

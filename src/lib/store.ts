@@ -1,6 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
+import type {
+  Conversation as PrismaConversation,
+  Memory as PrismaMemory,
+  Reminder as PrismaReminder,
+  User as PrismaUser,
+} from '@prisma/client';
+import { getPrisma, isPostgresEnabled, toPgVectorLiteral } from './db';
 import type {
   AssistantIntent,
   ConversationMessage,
@@ -26,6 +39,8 @@ const EMPTY_DB: ToviDatabase = {
   conversations: [],
 };
 
+// -------------------- JSON fallback helpers (local dev without Postgres) --------------------
+
 function ensureDbFile(): void {
   if (!existsSync(DATA_DIR)) {
     mkdirSync(DATA_DIR, { recursive: true });
@@ -35,7 +50,7 @@ function ensureDbFile(): void {
   }
 }
 
-export function readDb(): ToviDatabase {
+function readJsonDb(): ToviDatabase {
   ensureDbFile();
   try {
     const raw = readFileSync(DB_FILE, 'utf8');
@@ -58,9 +73,103 @@ export function readDb(): ToviDatabase {
   }
 }
 
-function writeDb(db: ToviDatabase): void {
+function writeJsonDb(db: ToviDatabase): void {
   ensureDbFile();
   writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf8');
+}
+
+// -------------------- Row mappers (Prisma) --------------------
+
+interface RawMemoryRow {
+  id: string;
+  user_id: string;
+  category: string;
+  subject: string;
+  summary: string;
+  raw_text: string;
+  keywords: string[] | null;
+  photo_url: string | null;
+  vector_score: number | string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+function toIso(v: Date | string): string {
+  return v instanceof Date ? v.toISOString() : new Date(v).toISOString();
+}
+
+function mapUser(u: PrismaUser): ToviUser {
+  return {
+    id: u.id,
+    phone: u.phone ?? undefined,
+    role: u.role === 'admin' ? 'admin' : 'user',
+    name: u.name,
+    preferredLanguage: u.preferredLanguage as SupportedLanguage,
+    createdAt: u.createdAt.toISOString(),
+    lastActiveAt: u.lastActiveAt.toISOString(),
+  };
+}
+
+function mapMemory(m: PrismaMemory): MemoryRecord {
+  return {
+    id: m.id,
+    userId: m.userId,
+    category: m.category as MemoryCategory,
+    subject: m.subject,
+    summary: m.summary,
+    rawText: m.rawText,
+    keywords: Array.isArray(m.keywords) ? m.keywords : [],
+    photoUrl: m.photoUrl ?? undefined,
+    createdAt: m.createdAt.toISOString(),
+    updatedAt: m.updatedAt.toISOString(),
+  };
+}
+
+function mapRawMemory(r: RawMemoryRow): MemoryRecord {
+  return {
+    id: r.id,
+    userId: r.user_id,
+    category: r.category as MemoryCategory,
+    subject: r.subject,
+    summary: r.summary,
+    rawText: r.raw_text,
+    keywords: Array.isArray(r.keywords) ? r.keywords : [],
+    photoUrl: r.photo_url ?? undefined,
+    createdAt: toIso(r.created_at),
+    updatedAt: toIso(r.updated_at),
+  };
+}
+
+function mapReminder(r: PrismaReminder): ReminderRecord {
+  return {
+    id: r.id,
+    userId: r.userId,
+    title: r.title,
+    speakText: r.speakText,
+    triggerAtIso: r.triggerAtIso.toISOString(),
+    repeat: r.repeat as ReminderRepeat,
+    status: r.status as ReminderStatus,
+    createdAt: r.createdAt.toISOString(),
+    updatedAt: r.updatedAt.toISOString(),
+  };
+}
+
+function mapConversation(c: PrismaConversation): ConversationMessage {
+  return {
+    id: c.id,
+    userId: c.userId,
+    role: c.role === 'assistant' ? 'assistant' : 'user',
+    text: c.text,
+    intent: (c.intent as AssistantIntent | null) ?? undefined,
+    mode: c.mode === 'gemini' ? 'gemini' : 'demo',
+    createdAt: c.createdAt.toISOString(),
+  };
+}
+
+// -------------------- Shared utilities --------------------
+
+export function getStorageBackend(): 'postgres' | 'json' {
+  return isPostgresEnabled() ? 'postgres' : 'json';
 }
 
 export function stripEmbedding(
@@ -69,89 +178,6 @@ export function stripEmbedding(
   const { embedding: _embedding, ...rest } = memory;
   void _embedding;
   return rest;
-}
-
-export function getUserById(id: string): ToviUser | null {
-  return readDb().users.find((u) => u.id === id) ?? null;
-}
-
-export function findOrCreateUserByPhone(
-  phone: string,
-  options?: { name?: string; preferredLanguage?: SupportedLanguage; role?: UserRole },
-): ToviUser {
-  const db = readDb();
-  const now = new Date().toISOString();
-  const existing = db.users.find((u) => u.phone === phone);
-
-  if (existing) {
-    if (options?.name?.trim()) existing.name = options.name.trim();
-    if (options?.preferredLanguage) {
-      existing.preferredLanguage = options.preferredLanguage;
-    }
-    if (options?.role) {
-      existing.role = options.role;
-    }
-    existing.lastActiveAt = now;
-    writeDb(db);
-    return existing;
-  }
-
-  const created: ToviUser = {
-    id: `usr_${randomUUID().slice(0, 12)}`,
-    phone,
-    role: options?.role || 'user',
-    name: options?.name?.trim() || 'Friend',
-    preferredLanguage: options?.preferredLanguage || 'hinglish',
-    createdAt: now,
-    lastActiveAt: now,
-  };
-  db.users.push(created);
-  writeDb(db);
-  return created;
-}
-
-export function upsertUser(input: {
-  id?: string;
-  phone?: string;
-  role?: UserRole;
-  name?: string;
-  preferredLanguage?: SupportedLanguage;
-}): ToviUser {
-  const db = readDb();
-  const now = new Date().toISOString();
-  const userId = input.id?.trim() || 'default-user';
-  const existing = db.users.find((u) => u.id === userId);
-
-  if (existing) {
-    if (input.name?.trim()) existing.name = input.name.trim();
-    if (input.phone?.trim()) existing.phone = input.phone.trim();
-    if (input.role) existing.role = input.role;
-    if (input.preferredLanguage) {
-      existing.preferredLanguage = input.preferredLanguage;
-    }
-    existing.lastActiveAt = now;
-    writeDb(db);
-    return existing;
-  }
-
-  const created: ToviUser = {
-    id: userId,
-    phone: input.phone?.trim(),
-    role: input.role || 'user',
-    name: input.name?.trim() || 'Friend',
-    preferredLanguage: input.preferredLanguage || 'hinglish',
-    createdAt: now,
-    lastActiveAt: now,
-  };
-  db.users.push(created);
-  writeDb(db);
-  return created;
-}
-
-export function listUsers(): ToviUser[] {
-  return readDb().users.sort((a, b) =>
-    b.lastActiveAt.localeCompare(a.lastActiveAt),
-  );
 }
 
 export function savePhotoFile(
@@ -165,12 +191,11 @@ export function savePhotoFile(
   const cleanBase64 = base64Data.includes(',')
     ? base64Data.split(',').pop() || ''
     : base64Data;
-  const ext =
-    mimeType.includes('png')
-      ? 'png'
-      : mimeType.includes('webp')
-        ? 'webp'
-        : 'jpg';
+  const ext = mimeType.includes('png')
+    ? 'png'
+    : mimeType.includes('webp')
+      ? 'webp'
+      : 'jpg';
   const safeId = memoryId.replace(/[^a-zA-Z0-9_-]/g, '');
   const filename = `${safeId}.${ext}`;
   const fullPath = path.join(PHOTOS_DIR, filename);
@@ -188,184 +213,18 @@ export function getPhotoFilePath(filename: string): string | null {
   return fullPath;
 }
 
-export function attachMemoryPhoto(
-  id: string,
-  photoUrl: string,
-): MemoryRecord | null {
-  const db = readDb();
-  const existing = db.memories.find((m) => m.id === id);
-  if (!existing) return null;
-  existing.photoUrl = photoUrl;
-  existing.updatedAt = new Date().toISOString();
-  writeDb(db);
-  return existing;
-}
-
-export function addMemory(input: {
-  userId: string;
-  category: MemoryCategory;
-  subject: string;
-  summary: string;
-  rawText: string;
-  keywords: string[];
-  photoUrl?: string;
-  embedding?: number[];
-}): MemoryRecord {
-  const db = readDb();
-  const now = new Date().toISOString();
-  const record: MemoryRecord = {
-    id: `mem_${randomUUID().slice(0, 12)}`,
-    userId: input.userId,
-    category: input.category,
-    subject: input.subject.trim() || 'Note',
-    summary: input.summary.trim() || input.rawText.trim(),
-    rawText: input.rawText.trim(),
-    keywords: Array.from(
-      new Set(
-        input.keywords
-          .map((k) => k.trim().toLowerCase())
-          .filter(Boolean),
-      ),
-    ),
-    photoUrl: input.photoUrl,
-    embedding: input.embedding,
-    createdAt: now,
-    updatedAt: now,
-  };
-  db.memories.unshift(record);
-  writeDb(db);
-  return record;
-}
-
-export function getMemoryById(id: string): MemoryRecord | null {
-  return readDb().memories.find((m) => m.id === id) ?? null;
-}
-
-export function getMemoryByPhotoFilename(filename: string): MemoryRecord | null {
-  const safeName = path.basename(filename);
-  const targetUrl = `/api/photos/${safeName}`;
-  return readDb().memories.find((m) => m.photoUrl === targetUrl) ?? null;
-}
-
-export function listMemories(userId?: string): MemoryRecord[] {
-  const all = readDb().memories;
-  const filtered = userId ? all.filter((m) => m.userId === userId) : all;
-  return filtered.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-}
-
-export function deleteMemory(id: string): boolean {
-  const db = readDb();
-  const existing = db.memories.find((m) => m.id === id);
-  if (!existing) return false;
-  db.memories = db.memories.filter((m) => m.id !== id);
-  if (existing.photoUrl) {
-    const filename = existing.photoUrl.split('/').pop();
-    if (filename) {
-      const fullPath = getPhotoFilePath(filename);
-      if (fullPath) {
-        try {
-          unlinkSync(fullPath);
-        } catch {
-          // Ignore missing file on disk
-        }
-      }
+function removePhotoFileByUrl(photoUrl?: string): void {
+  if (!photoUrl) return;
+  const filename = photoUrl.split('/').pop();
+  if (!filename) return;
+  const fullPath = getPhotoFilePath(filename);
+  if (fullPath) {
+    try {
+      unlinkSync(fullPath);
+    } catch {
+      // Ignore missing file on disk
     }
   }
-  writeDb(db);
-  return true;
-}
-
-export function addReminder(input: {
-  userId: string;
-  title: string;
-  speakText: string;
-  triggerAtIso: string;
-  repeat: ReminderRepeat;
-}): ReminderRecord {
-  const db = readDb();
-  const now = new Date().toISOString();
-  const record: ReminderRecord = {
-    id: `rem_${randomUUID().slice(0, 12)}`,
-    userId: input.userId,
-    title: input.title.trim() || 'Reminder',
-    speakText: input.speakText.trim() || input.title.trim() || 'Reminder',
-    triggerAtIso: input.triggerAtIso,
-    repeat: input.repeat || 'none',
-    status: 'scheduled',
-    createdAt: now,
-    updatedAt: now,
-  };
-  db.reminders.unshift(record);
-  writeDb(db);
-  return record;
-}
-
-export function getReminderById(id: string): ReminderRecord | null {
-  return readDb().reminders.find((r) => r.id === id) ?? null;
-}
-
-export function listReminders(userId?: string): ReminderRecord[] {
-  const all = readDb().reminders;
-  const filtered = userId ? all.filter((r) => r.userId === userId) : all;
-  return filtered.sort((a, b) => a.triggerAtIso.localeCompare(b.triggerAtIso));
-}
-
-export function updateReminderStatus(
-  id: string,
-  status: ReminderStatus,
-): ReminderRecord | null {
-  const db = readDb();
-  const existing = db.reminders.find((r) => r.id === id);
-  if (!existing) return null;
-  existing.status = status;
-  existing.updatedAt = new Date().toISOString();
-  writeDb(db);
-  return existing;
-}
-
-export function deleteReminder(id: string): boolean {
-  const db = readDb();
-  const before = db.reminders.length;
-  db.reminders = db.reminders.filter((r) => r.id !== id);
-  if (db.reminders.length === before) return false;
-  writeDb(db);
-  return true;
-}
-
-export function appendConversation(input: {
-  userId: string;
-  role: 'user' | 'assistant';
-  text: string;
-  intent?: AssistantIntent;
-  mode: 'gemini' | 'demo';
-}): ConversationMessage {
-  const db = readDb();
-  const msg: ConversationMessage = {
-    id: `msg_${randomUUID().slice(0, 12)}`,
-    userId: input.userId,
-    role: input.role,
-    text: input.text,
-    intent: input.intent,
-    mode: input.mode,
-    createdAt: new Date().toISOString(),
-  };
-  db.conversations.unshift(msg);
-  if (db.conversations.length > 500) {
-    db.conversations = db.conversations.slice(0, 500);
-  }
-  writeDb(db);
-  return msg;
-}
-
-export function listConversations(
-  userId?: string,
-  limit = 100,
-): ConversationMessage[] {
-  const all = readDb().conversations;
-  const filtered = userId ? all.filter((c) => c.userId === userId) : all;
-  return filtered
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, limit);
 }
 
 export function cosineSimilarity(a?: number[], b?: number[]): number {
@@ -382,18 +241,380 @@ export function cosineSimilarity(a?: number[], b?: number[]): number {
   return dot / (Math.sqrt(magA) * Math.sqrt(magB));
 }
 
-export function searchMemoriesHybrid(
-  memories: MemoryRecord[],
+// -------------------- Users --------------------
+
+export async function getUserById(id: string): Promise<ToviUser | null> {
+  if (isPostgresEnabled()) {
+    const user = await getPrisma().user.findUnique({ where: { id } });
+    return user ? mapUser(user) : null;
+  }
+  return readJsonDb().users.find((u) => u.id === id) ?? null;
+}
+
+export async function findOrCreateUserByPhone(
+  phone: string,
+  options?: {
+    name?: string;
+    preferredLanguage?: SupportedLanguage;
+    role?: UserRole;
+  },
+): Promise<ToviUser> {
+  if (isPostgresEnabled()) {
+    const prisma = getPrisma();
+    const existing = await prisma.user.findUnique({ where: { phone } });
+    if (existing) {
+      const updated = await prisma.user.update({
+        where: { id: existing.id },
+        data: {
+          name: options?.name?.trim() || existing.name,
+          preferredLanguage:
+            options?.preferredLanguage || existing.preferredLanguage,
+          role: options?.role || existing.role,
+          lastActiveAt: new Date(),
+        },
+      });
+      return mapUser(updated);
+    }
+
+    const created = await prisma.user.create({
+      data: {
+        id: `usr_${randomUUID().slice(0, 12)}`,
+        phone,
+        role: options?.role || 'user',
+        name: options?.name?.trim() || 'Friend',
+        preferredLanguage: options?.preferredLanguage || 'hinglish',
+      },
+    });
+    return mapUser(created);
+  }
+
+  const db = readJsonDb();
+  const now = new Date().toISOString();
+  const existing = db.users.find((u) => u.phone === phone);
+  if (existing) {
+    if (options?.name?.trim()) existing.name = options.name.trim();
+    if (options?.preferredLanguage) {
+      existing.preferredLanguage = options.preferredLanguage;
+    }
+    if (options?.role) existing.role = options.role;
+    existing.lastActiveAt = now;
+    writeJsonDb(db);
+    return existing;
+  }
+
+  const created: ToviUser = {
+    id: `usr_${randomUUID().slice(0, 12)}`,
+    phone,
+    role: options?.role || 'user',
+    name: options?.name?.trim() || 'Friend',
+    preferredLanguage: options?.preferredLanguage || 'hinglish',
+    createdAt: now,
+    lastActiveAt: now,
+  };
+  db.users.push(created);
+  writeJsonDb(db);
+  return created;
+}
+
+export async function upsertUser(input: {
+  id?: string;
+  phone?: string;
+  role?: UserRole;
+  name?: string;
+  preferredLanguage?: SupportedLanguage;
+}): Promise<ToviUser> {
+  const userId = input.id?.trim() || 'default-user';
+
+  if (isPostgresEnabled()) {
+    const user = await getPrisma().user.upsert({
+      where: { id: userId },
+      create: {
+        id: userId,
+        phone: input.phone?.trim() || null,
+        role: input.role || 'user',
+        name: input.name?.trim() || 'Friend',
+        preferredLanguage: input.preferredLanguage || 'hinglish',
+      },
+      update: {
+        ...(input.phone?.trim() ? { phone: input.phone.trim() } : {}),
+        ...(input.role ? { role: input.role } : {}),
+        ...(input.name?.trim() ? { name: input.name.trim() } : {}),
+        ...(input.preferredLanguage
+          ? { preferredLanguage: input.preferredLanguage }
+          : {}),
+        lastActiveAt: new Date(),
+      },
+    });
+    return mapUser(user);
+  }
+
+  const db = readJsonDb();
+  const now = new Date().toISOString();
+  const existing = db.users.find((u) => u.id === userId);
+  if (existing) {
+    if (input.name?.trim()) existing.name = input.name.trim();
+    if (input.phone?.trim()) existing.phone = input.phone.trim();
+    if (input.role) existing.role = input.role;
+    if (input.preferredLanguage) {
+      existing.preferredLanguage = input.preferredLanguage;
+    }
+    existing.lastActiveAt = now;
+    writeJsonDb(db);
+    return existing;
+  }
+
+  const created: ToviUser = {
+    id: userId,
+    phone: input.phone?.trim(),
+    role: input.role || 'user',
+    name: input.name?.trim() || 'Friend',
+    preferredLanguage: input.preferredLanguage || 'hinglish',
+    createdAt: now,
+    lastActiveAt: now,
+  };
+  db.users.push(created);
+  writeJsonDb(db);
+  return created;
+}
+
+export async function listUsers(): Promise<ToviUser[]> {
+  if (isPostgresEnabled()) {
+    const users = await getPrisma().user.findMany({
+      orderBy: { lastActiveAt: 'desc' },
+    });
+    return users.map(mapUser);
+  }
+  return readJsonDb().users.sort((a, b) =>
+    b.lastActiveAt.localeCompare(a.lastActiveAt),
+  );
+}
+
+// -------------------- Memories (Prisma + pgvector raw SQL) --------------------
+
+export async function addMemory(input: {
+  userId: string;
+  category: MemoryCategory;
+  subject: string;
+  summary: string;
+  rawText: string;
+  keywords: string[];
+  photoUrl?: string;
+  embedding?: number[];
+}): Promise<MemoryRecord> {
+  const id = `mem_${randomUUID().slice(0, 12)}`;
+  const subject = input.subject.trim() || 'Note';
+  const summary = input.summary.trim() || input.rawText.trim();
+  const rawText = input.rawText.trim();
+  const keywords = Array.from(
+    new Set(input.keywords.map((k) => k.trim().toLowerCase()).filter(Boolean)),
+  );
+
+  if (isPostgresEnabled()) {
+    const prisma = getPrisma();
+    const created = await prisma.memory.create({
+      data: {
+        id,
+        userId: input.userId,
+        category: input.category,
+        subject,
+        summary,
+        rawText,
+        keywords,
+        photoUrl: input.photoUrl || null,
+      },
+    });
+
+    const vecLiteral = toPgVectorLiteral(input.embedding);
+    if (vecLiteral) {
+      await prisma.$executeRaw`
+        UPDATE "memories"
+        SET "embedding" = ${vecLiteral}::vector
+        WHERE "id" = ${id}
+      `;
+    }
+    return mapMemory(created);
+  }
+
+  const db = readJsonDb();
+  const now = new Date().toISOString();
+  const record: MemoryRecord = {
+    id,
+    userId: input.userId,
+    category: input.category,
+    subject,
+    summary,
+    rawText,
+    keywords,
+    photoUrl: input.photoUrl,
+    embedding: input.embedding,
+    createdAt: now,
+    updatedAt: now,
+  };
+  db.memories.unshift(record);
+  writeJsonDb(db);
+  return record;
+}
+
+export async function attachMemoryPhoto(
+  id: string,
+  photoUrl: string,
+): Promise<MemoryRecord | null> {
+  if (isPostgresEnabled()) {
+    try {
+      const updated = await getPrisma().memory.update({
+        where: { id },
+        data: { photoUrl },
+      });
+      return mapMemory(updated);
+    } catch {
+      return null;
+    }
+  }
+
+  const db = readJsonDb();
+  const existing = db.memories.find((m) => m.id === id);
+  if (!existing) return null;
+  existing.photoUrl = photoUrl;
+  existing.updatedAt = new Date().toISOString();
+  writeJsonDb(db);
+  return existing;
+}
+
+export async function getMemoryById(id: string): Promise<MemoryRecord | null> {
+  if (isPostgresEnabled()) {
+    const memory = await getPrisma().memory.findUnique({ where: { id } });
+    return memory ? mapMemory(memory) : null;
+  }
+  return readJsonDb().memories.find((m) => m.id === id) ?? null;
+}
+
+export async function getMemoryByPhotoFilename(
+  filename: string,
+): Promise<MemoryRecord | null> {
+  const safeName = path.basename(filename);
+  const targetUrl = `/api/photos/${safeName}`;
+  if (isPostgresEnabled()) {
+    const memory = await getPrisma().memory.findFirst({
+      where: { photoUrl: targetUrl },
+    });
+    return memory ? mapMemory(memory) : null;
+  }
+  return readJsonDb().memories.find((m) => m.photoUrl === targetUrl) ?? null;
+}
+
+export async function listMemories(userId?: string): Promise<MemoryRecord[]> {
+  if (isPostgresEnabled()) {
+    const memories = await getPrisma().memory.findMany({
+      where: userId ? { userId } : undefined,
+      orderBy: { updatedAt: 'desc' },
+    });
+    return memories.map(mapMemory);
+  }
+  const all = readJsonDb().memories;
+  const filtered = userId ? all.filter((m) => m.userId === userId) : all;
+  return filtered.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export async function deleteMemory(id: string): Promise<boolean> {
+  if (isPostgresEnabled()) {
+    try {
+      const deleted = await getPrisma().memory.delete({ where: { id } });
+      removePhotoFileByUrl(deleted.photoUrl ?? undefined);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  const db = readJsonDb();
+  const existing = db.memories.find((m) => m.id === id);
+  if (!existing) return false;
+  db.memories = db.memories.filter((m) => m.id !== id);
+  removePhotoFileByUrl(existing.photoUrl);
+  writeJsonDb(db);
+  return true;
+}
+
+/**
+ * Hybrid search using pgvector cosine distance (<=>) via Prisma $queryRaw,
+ * combined with multilingual keyword overlap and a recency boost.
+ */
+export async function searchMemoriesForUser(
+  userId: string,
   query: string,
   queryEmbedding?: number[],
   limit = 8,
-): MemoryRecord[] {
+): Promise<MemoryRecord[]> {
   const qTokens = query
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .split(/\s+/)
     .filter((t) => t.length >= 2);
 
+  if (isPostgresEnabled()) {
+    const prisma = getPrisma();
+    const vecLiteral = toPgVectorLiteral(queryEmbedding);
+    const rows = vecLiteral
+      ? await prisma.$queryRaw<RawMemoryRow[]>`
+          SELECT id, user_id, category, subject, summary, raw_text, keywords, photo_url, created_at, updated_at,
+                 CASE
+                   WHEN embedding IS NOT NULL AND vector_dims(embedding) = vector_dims(${vecLiteral}::vector)
+                   THEN 1 - (embedding <=> ${vecLiteral}::vector)
+                   ELSE 0
+                 END AS vector_score
+          FROM "memories"
+          WHERE user_id = ${userId}
+          ORDER BY vector_score DESC, updated_at DESC
+          LIMIT 200
+        `
+      : await prisma.$queryRaw<RawMemoryRow[]>`
+          SELECT id, user_id, category, subject, summary, raw_text, keywords, photo_url, created_at, updated_at,
+                 0 AS vector_score
+          FROM "memories"
+          WHERE user_id = ${userId}
+          ORDER BY updated_at DESC
+          LIMIT 200
+        `;
+
+    const scored = rows.map((row, index) => {
+      const memory = mapRawMemory(row);
+      const haystack = [
+        memory.subject,
+        memory.summary,
+        memory.rawText,
+        memory.keywords.join(' '),
+        memory.category,
+      ]
+        .join(' ')
+        .toLowerCase();
+
+      let keywordHits = 0;
+      for (const token of qTokens) {
+        if (haystack.includes(token)) keywordHits += 1;
+      }
+      const keywordScore = qTokens.length > 0 ? keywordHits / qTokens.length : 0;
+      const vectorScore = Number(row.vector_score ?? 0);
+      const recencyBoost = Math.max(0, 0.08 - index * 0.005);
+      const total = vectorScore * 0.65 + keywordScore * 0.35 + recencyBoost;
+
+      return { memory, total, hasMatch: keywordHits > 0 || vectorScore > 0.35 };
+    });
+
+    const matched = scored
+      .filter((s) => s.hasMatch)
+      .sort((a, b) => b.total - a.total)
+      .slice(0, limit)
+      .map((s) => s.memory);
+
+    if (matched.length > 0) return matched;
+    return rows
+      .sort((a, b) => toIso(b.updated_at).localeCompare(toIso(a.updated_at)))
+      .slice(0, limit)
+      .map(mapRawMemory);
+  }
+
+  // JSON fallback
+  const memories = await listMemories(userId);
   const scored = memories.map((memory, index) => {
     const haystack = [
       memory.subject,
@@ -407,16 +628,12 @@ export function searchMemoriesHybrid(
 
     let keywordHits = 0;
     for (const token of qTokens) {
-      if (haystack.includes(token)) {
-        keywordHits += 1;
-      }
+      if (haystack.includes(token)) keywordHits += 1;
     }
     const keywordScore = qTokens.length > 0 ? keywordHits / qTokens.length : 0;
     const vectorScore = cosineSimilarity(memory.embedding, queryEmbedding);
-    // Small recency boost so latest location ("keys moved to drawer") wins ties.
     const recencyBoost = Math.max(0, 0.08 - index * 0.005);
     const total = vectorScore * 0.65 + keywordScore * 0.35 + recencyBoost;
-
     return { memory, total, hasMatch: keywordHits > 0 || vectorScore > 0.35 };
   });
 
@@ -427,6 +644,248 @@ export function searchMemoriesHybrid(
     .map((s) => s.memory);
 
   if (matched.length > 0) return matched;
-  // Fallback: return most recent memories so Gemini can still reason over them.
   return memories.slice(0, limit);
+}
+
+// -------------------- Reminders --------------------
+
+export async function addReminder(input: {
+  userId: string;
+  title: string;
+  speakText: string;
+  triggerAtIso: string;
+  repeat: ReminderRepeat;
+}): Promise<ReminderRecord> {
+  const id = `rem_${randomUUID().slice(0, 12)}`;
+  const title = input.title.trim() || 'Reminder';
+  const speakText = input.speakText.trim() || title;
+  const repeat = input.repeat || 'none';
+
+  if (isPostgresEnabled()) {
+    const created = await getPrisma().reminder.create({
+      data: {
+        id,
+        userId: input.userId,
+        title,
+        speakText,
+        triggerAtIso: new Date(input.triggerAtIso),
+        repeat,
+        status: 'scheduled',
+      },
+    });
+    return mapReminder(created);
+  }
+
+  const db = readJsonDb();
+  const now = new Date().toISOString();
+  const record: ReminderRecord = {
+    id,
+    userId: input.userId,
+    title,
+    speakText,
+    triggerAtIso: input.triggerAtIso,
+    repeat,
+    status: 'scheduled',
+    createdAt: now,
+    updatedAt: now,
+  };
+  db.reminders.unshift(record);
+  writeJsonDb(db);
+  return record;
+}
+
+export async function getReminderById(
+  id: string,
+): Promise<ReminderRecord | null> {
+  if (isPostgresEnabled()) {
+    const reminder = await getPrisma().reminder.findUnique({ where: { id } });
+    return reminder ? mapReminder(reminder) : null;
+  }
+  return readJsonDb().reminders.find((r) => r.id === id) ?? null;
+}
+
+export async function listReminders(userId?: string): Promise<ReminderRecord[]> {
+  if (isPostgresEnabled()) {
+    const reminders = await getPrisma().reminder.findMany({
+      where: userId ? { userId } : undefined,
+      orderBy: { triggerAtIso: 'asc' },
+    });
+    return reminders.map(mapReminder);
+  }
+  const all = readJsonDb().reminders;
+  const filtered = userId ? all.filter((r) => r.userId === userId) : all;
+  return filtered.sort((a, b) => a.triggerAtIso.localeCompare(b.triggerAtIso));
+}
+
+export async function updateReminderStatus(
+  id: string,
+  status: ReminderStatus,
+): Promise<ReminderRecord | null> {
+  if (isPostgresEnabled()) {
+    try {
+      const updated = await getPrisma().reminder.update({
+        where: { id },
+        data: { status },
+      });
+      return mapReminder(updated);
+    } catch {
+      return null;
+    }
+  }
+
+  const db = readJsonDb();
+  const existing = db.reminders.find((r) => r.id === id);
+  if (!existing) return null;
+  existing.status = status;
+  existing.updatedAt = new Date().toISOString();
+  writeJsonDb(db);
+  return existing;
+}
+
+export async function deleteReminder(id: string): Promise<boolean> {
+  if (isPostgresEnabled()) {
+    try {
+      await getPrisma().reminder.delete({ where: { id } });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  const db = readJsonDb();
+  const before = db.reminders.length;
+  db.reminders = db.reminders.filter((r) => r.id !== id);
+  if (db.reminders.length === before) return false;
+  writeJsonDb(db);
+  return true;
+}
+
+// -------------------- Conversations --------------------
+
+export async function appendConversation(input: {
+  userId: string;
+  role: 'user' | 'assistant';
+  text: string;
+  intent?: AssistantIntent;
+  mode: 'gemini' | 'demo';
+}): Promise<ConversationMessage> {
+  const id = `msg_${randomUUID().slice(0, 12)}`;
+
+  if (isPostgresEnabled()) {
+    const created = await getPrisma().conversation.create({
+      data: {
+        id,
+        userId: input.userId,
+        role: input.role,
+        text: input.text,
+        intent: input.intent || null,
+        mode: input.mode,
+      },
+    });
+    return mapConversation(created);
+  }
+
+  const db = readJsonDb();
+  const msg: ConversationMessage = {
+    id,
+    userId: input.userId,
+    role: input.role,
+    text: input.text,
+    intent: input.intent,
+    mode: input.mode,
+    createdAt: new Date().toISOString(),
+  };
+  db.conversations.unshift(msg);
+  if (db.conversations.length > 500) {
+    db.conversations = db.conversations.slice(0, 500);
+  }
+  writeJsonDb(db);
+  return msg;
+}
+
+export async function listConversations(
+  userId?: string,
+  limit = 120,
+): Promise<ConversationMessage[]> {
+  if (isPostgresEnabled()) {
+    const rows = await getPrisma().conversation.findMany({
+      where: userId ? { userId } : undefined,
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+    });
+    return rows.map(mapConversation);
+  }
+  const all = readJsonDb().conversations;
+  const filtered = userId ? all.filter((c) => c.userId === userId) : all;
+  return filtered
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, limit);
+}
+
+// -------------------- Admin overview helper --------------------
+
+export async function getAdminOverviewData() {
+  if (isPostgresEnabled()) {
+    const prisma = getPrisma();
+    const [users, memories, reminders, conversations, embRows] =
+      await Promise.all([
+        prisma.user.findMany({ orderBy: { lastActiveAt: 'desc' } }),
+        prisma.memory.findMany({ orderBy: { updatedAt: 'desc' } }),
+        prisma.reminder.findMany({ orderBy: { triggerAtIso: 'asc' } }),
+        prisma.conversation.findMany({
+          orderBy: { createdAt: 'desc' },
+          take: 120,
+        }),
+        prisma.$queryRaw<Array<{ count: bigint }>>`
+          SELECT COUNT(*)::bigint AS count FROM "memories" WHERE "embedding" IS NOT NULL
+        `,
+      ]);
+
+    const mappedReminders = reminders.map(mapReminder);
+    return {
+      storage: 'postgres' as const,
+      stats: {
+        users: users.length,
+        memories: memories.length,
+        memoriesWithEmbeddings: Number(embRows[0]?.count ?? 0),
+        remindersScheduled: mappedReminders.filter(
+          (r) => r.status === 'scheduled',
+        ).length,
+        remindersTaken: mappedReminders.filter((r) => r.status === 'taken')
+          .length,
+        conversations: conversations.length,
+      },
+      users: users.map(mapUser),
+      memories: memories.map(mapMemory),
+      reminders: mappedReminders,
+      conversations: conversations.map(mapConversation),
+    };
+  }
+
+  const db = readJsonDb();
+  const memoriesWithEmbeddings = db.memories.filter(
+    (m) => Array.isArray(m.embedding) && m.embedding.length > 0,
+  ).length;
+  return {
+    storage: 'json' as const,
+    stats: {
+      users: db.users.length,
+      memories: db.memories.length,
+      memoriesWithEmbeddings,
+      remindersScheduled: db.reminders.filter((r) => r.status === 'scheduled')
+        .length,
+      remindersTaken: db.reminders.filter((r) => r.status === 'taken').length,
+      conversations: db.conversations.length,
+    },
+    users: db.users.sort((a, b) => b.lastActiveAt.localeCompare(a.lastActiveAt)),
+    memories: db.memories
+      .map(stripEmbedding)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    reminders: db.reminders.sort((a, b) =>
+      a.triggerAtIso.localeCompare(b.triggerAtIso),
+    ),
+    conversations: db.conversations
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 120),
+  };
 }

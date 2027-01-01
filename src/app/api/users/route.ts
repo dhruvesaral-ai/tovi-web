@@ -10,7 +10,7 @@ export async function OPTIONS() {
 export async function GET(req: Request) {
   const { error } = requireAdmin(req);
   if (error) return error;
-  return jsonOk({ users: listUsers() });
+  return jsonOk({ users: await listUsers() });
 }
 
 export async function POST(req: Request) {
@@ -25,7 +25,7 @@ export async function POST(req: Request) {
     };
     const targetId =
       auth.role === 'admin' && body.id?.trim() ? body.id.trim() : auth.sub;
-    const user = upsertUser({
+    const user = await upsertUser({
       id: targetId,
       phone: targetId === auth.sub ? auth.phone : undefined,
       role: targetId === auth.sub ? auth.role : undefined,
