@@ -4,6 +4,7 @@ import {
   generateEmbedding,
   getGeminiConfig,
   parseWithGemini,
+  transcribeAudioWithGemini,
 } from '@/lib/gemini';
 import { jsonError, jsonOk, optionsResponse } from '@/lib/http';
 import {
@@ -100,10 +101,25 @@ export async function POST(req: Request) {
       }
     }
 
+    let effectiveText = text;
+    let transcribedByGemini = false;
+    if (hasAudio && !effectiveText && geminiConfig.configured) {
+      const transcribed = await transcribeAudioWithGemini({
+        audioBase64: body.audioBase64 as string,
+        audioMimeType: body.audioMimeType as string,
+        language: user.preferredLanguage,
+      });
+      if (transcribed) {
+        effectiveText = transcribed;
+        transcribedByGemini = true;
+      }
+    }
+
     const parsed = await parseWithGemini({
-      text,
-      audioBase64: body.audioBase64,
-      audioMimeType: body.audioMimeType,
+      text: effectiveText,
+      // Skip sending raw audio a second time when Gemini 3.5 Transcribe succeeded
+      audioBase64: transcribedByGemini ? undefined : body.audioBase64,
+      audioMimeType: transcribedByGemini ? undefined : body.audioMimeType,
       imageBase64: body.imageBase64,
       imageMimeType: body.imageMimeType || (hasImage ? 'image/jpeg' : undefined),
       language: user.preferredLanguage,

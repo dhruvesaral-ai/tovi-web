@@ -12,6 +12,7 @@ export interface GeminiConfig {
   model: string;
   fallbackModels: string[];
   embeddingModel: string;
+  transcribeModel: string;
 }
 
 export interface ParsedAssistantAction {
@@ -50,7 +51,101 @@ export function getGeminiConfig(): GeminiConfig {
     fallbackModels,
     embeddingModel:
       process.env.GEMINI_EMBEDDING_MODEL?.trim() || 'gemini-embedding-2',
+    transcribeModel:
+      process.env.GEMINI_TRANSCRIBE_MODEL?.trim() || 'gemini-3.5-transcribe',
   };
+}
+
+function getTranscribeLanguageCodes(language: SupportedLanguage): string[] {
+  // Hinglish benefits from empty list (auto code-switching across Hindi + English)
+  switch (language) {
+    case 'hi':
+      return ['hi-IN'];
+    case 'en':
+      return ['en-IN'];
+    case 'gu':
+      return ['gu-IN'];
+    case 'mr':
+      return ['mr-IN'];
+    case 'hinglish':
+    default:
+      return [];
+  }
+}
+
+/**
+ * Transcribes short voice clips via Gemini 3.5 Transcribe (Interactions API).
+ * Returns null if no key is configured or if transcription fails so caller can fall back.
+ */
+export async function transcribeAudioWithGemini(input: {
+  audioBase64: string;
+  audioMimeType: string;
+  language: SupportedLanguage;
+}): Promise<string | null> {
+  const apiKey = getApiKey();
+  if (!apiKey || !input.audioBase64.trim()) return null;
+
+  const { transcribeModel } = getGeminiConfig();
+  const url = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+  const cleanBase64 = input.audioBase64.includes(',')
+    ? input.audioBase64.split(',').pop() || ''
+    : input.audioBase64;
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        model: transcribeModel,
+        input: [
+          {
+            type: 'audio',
+            data: cleanBase64,
+            mime_type: input.audioMimeType || 'audio/mp4',
+          },
+        ],
+        generation_config: {
+          transcription_config: {
+            language_codes: getTranscribeLanguageCodes(input.language),
+          },
+        },
+      }),
+    });
+
+    if (!res.ok) return null;
+
+    const data = (await res.json()) as {
+      output_text?: string;
+      outputs?: Array<{
+        type?: string;
+        text?: string;
+        content?: Array<{ type?: string; text?: string }>;
+      }>;
+    };
+
+    if (typeof data.output_text === 'string' && data.output_text.trim()) {
+      return data.output_text.trim();
+    }
+
+    const parts: string[] = [];
+    for (const out of data.outputs || []) {
+      if (typeof out.text === 'string' && out.text.trim()) {
+        parts.push(out.text.trim());
+      }
+      for (const c of out.content || []) {
+        if (typeof c.text === 'string' && c.text.trim()) {
+          parts.push(c.text.trim());
+        }
+      }
+    }
+    const joined = parts.join(' ').trim();
+    return joined || null;
+  } catch {
+    return null;
+  }
 }
 
 async function generateWithFallback(
