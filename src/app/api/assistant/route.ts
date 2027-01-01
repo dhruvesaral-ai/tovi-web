@@ -1,3 +1,4 @@
+import { requireAuth } from '@/lib/auth';
 import {
   answerMemoryQuestionWithGemini,
   generateEmbedding,
@@ -10,6 +11,7 @@ import {
   addReminder,
   appendConversation,
   attachMemoryPhoto,
+  getMemoryById,
   listMemories,
   listReminders,
   savePhotoFile,
@@ -24,10 +26,17 @@ export async function OPTIONS() {
 }
 
 export async function POST(req: Request) {
+  const { auth, error } = requireAuth(req);
+  if (error) return error;
+
   try {
     const body = (await req.json()) as AssistantRequest;
-    const headerUserId = req.headers.get('x-user-id')?.trim();
-    const userId = body.userId?.trim() || headerUserId || 'default-user';
+    // Regular users are strictly scoped to their verified token identity.
+    // Only admins (e.g., Live Test simulator) may target another userId.
+    const userId =
+      auth.role === 'admin' && body.userId?.trim()
+        ? body.userId.trim()
+        : auth.sub;
     const language: SupportedLanguage = body.language || 'hinglish';
     const text = body.text?.trim() || '';
     const hasAudio = Boolean(body.audioBase64 && body.audioMimeType);
@@ -48,6 +57,13 @@ export async function POST(req: Request) {
 
     // Fast path: user is attaching a photo to the memory Tovi just saved
     if (body.attachToMemoryId && body.imageBase64) {
+      const targetMemory = getMemoryById(body.attachToMemoryId);
+      if (!targetMemory) {
+        return jsonError('Memory not found.', 404);
+      }
+      if (auth.role !== 'admin' && targetMemory.userId !== user.id) {
+        return jsonError('Forbidden.', 403);
+      }
       const photoUrl = savePhotoFile(
         body.attachToMemoryId,
         body.imageBase64,

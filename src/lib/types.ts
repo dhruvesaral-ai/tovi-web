@@ -23,12 +23,24 @@ export type AssistantIntent =
   | 'LIST_REMINDERS'
   | 'CHAT';
 
+export type UserRole = 'user' | 'admin';
+
 export interface ToviUser {
   id: string;
+  phone?: string;
+  role: UserRole;
   name: string;
   preferredLanguage: SupportedLanguage;
   createdAt: string;
   lastActiveAt: string;
+}
+
+export interface AuthTokenPayload {
+  sub: string;
+  phone?: string;
+  role: UserRole;
+  iat: number;
+  exp: number;
 }
 
 export interface MemoryRecord {

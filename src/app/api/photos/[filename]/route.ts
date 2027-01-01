@@ -1,11 +1,21 @@
 import { readFileSync } from 'node:fs';
-import { getPhotoFilePath } from '@/lib/store';
+import { requireAuth } from '@/lib/auth';
+import { jsonError } from '@/lib/http';
+import { getMemoryByPhotoFilename, getPhotoFilePath } from '@/lib/store';
 
 export async function GET(
-  _req: Request,
+  req: Request,
   context: { params: Promise<{ filename: string }> },
 ) {
+  const { auth, error } = requireAuth(req);
+  if (error) return error;
+
   const { filename } = await context.params;
+  const ownerMemory = getMemoryByPhotoFilename(filename);
+  if (ownerMemory && auth.role !== 'admin' && ownerMemory.userId !== auth.sub) {
+    return jsonError('Forbidden.', 403);
+  }
+
   const fullPath = getPhotoFilePath(filename);
   if (!fullPath) {
     return new Response('Photo not found', { status: 404 });
@@ -22,7 +32,7 @@ export async function GET(
     status: 200,
     headers: {
       'Content-Type': contentType,
-      'Cache-Control': 'public, max-age=31536000, immutable',
+      'Cache-Control': 'private, max-age=3600',
       'Access-Control-Allow-Origin': '*',
     },
   });

@@ -1,3 +1,4 @@
+import { requireAuth } from '@/lib/auth';
 import { jsonError, jsonOk, optionsResponse } from '@/lib/http';
 import { addReminder, listReminders, upsertUser } from '@/lib/store';
 import type { ReminderRepeat } from '@/lib/types';
@@ -7,12 +8,20 @@ export async function OPTIONS() {
 }
 
 export async function GET(req: Request) {
+  const { auth, error } = requireAuth(req);
+  if (error) return error;
+
   const { searchParams } = new URL(req.url);
-  const userId = searchParams.get('userId') || undefined;
-  return jsonOk({ reminders: listReminders(userId) });
+  const requestedUserId = searchParams.get('userId')?.trim() || undefined;
+  const effectiveUserId =
+    auth.role === 'admin' ? requestedUserId : auth.sub;
+  return jsonOk({ reminders: listReminders(effectiveUserId) });
 }
 
 export async function POST(req: Request) {
+  const { auth, error } = requireAuth(req);
+  if (error) return error;
+
   try {
     const body = (await req.json()) as {
       userId?: string;
@@ -24,7 +33,10 @@ export async function POST(req: Request) {
     if (!body.title?.trim() || !body.triggerAtIso) {
       return jsonError('title and triggerAtIso are required.');
     }
-    const userId = body.userId?.trim() || 'default-user';
+    const userId =
+      auth.role === 'admin' && body.userId?.trim()
+        ? body.userId.trim()
+        : auth.sub;
     upsertUser({ id: userId });
 
     const reminder = addReminder({

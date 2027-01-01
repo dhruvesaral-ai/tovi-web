@@ -1,16 +1,25 @@
+import { requireAuth } from '@/lib/auth';
 import { jsonError, jsonOk, optionsResponse } from '@/lib/http';
-import { deleteMemory } from '@/lib/store';
+import { deleteMemory, getMemoryById } from '@/lib/store';
 
 export async function OPTIONS() {
   return optionsResponse();
 }
 
 export async function DELETE(
-  _req: Request,
+  req: Request,
   context: { params: Promise<{ id: string }> },
 ) {
+  const { auth, error } = requireAuth(req);
+  if (error) return error;
+
   const { id } = await context.params;
-  const deleted = deleteMemory(id);
-  if (!deleted) return jsonError('Memory not found.', 404);
+  const existing = getMemoryById(id);
+  if (!existing) return jsonError('Memory not found.', 404);
+  if (auth.role !== 'admin' && existing.userId !== auth.sub) {
+    return jsonError('Forbidden.', 403);
+  }
+
+  deleteMemory(id);
   return jsonOk({ deleted: true, id });
 }

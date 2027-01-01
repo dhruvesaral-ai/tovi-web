@@ -28,6 +28,12 @@ interface OverviewPayload {
     model: string;
     embeddingModel: string;
   };
+  auth?: {
+    msg91Enabled: boolean;
+    otpLength: number;
+    msg91Configured: boolean;
+    adminPasswordConfigured: boolean;
+  };
   stats: {
     users: number;
     memories: number;
@@ -73,8 +79,18 @@ export default function AdminDashboard() {
   const [tab, setTab] = useState<Tab>('overview');
   const [data, setData] = useState<OverviewPayload | null>(null);
   const [loading, setLoading] = useState(true);
+  const [needsLogin, setNeedsLogin] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [memoryQuery, setMemoryQuery] = useState('');
+
+  // Admin login state
+  const [loginMode, setLoginMode] = useState<'password' | 'otp'>('password');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [adminPhone, setAdminPhone] = useState('');
+  const [adminOtp, setAdminOtp] = useState('');
+  const [otpSentMsg, setOtpSentMsg] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   // Simulator state
   const [simUserId, setSimUserId] = useState('default-user');
@@ -90,8 +106,14 @@ export default function AdminDashboard() {
     setError(null);
     try {
       const res = await fetch('/api/admin/overview', { cache: 'no-store' });
+      if (res.status === 401 || res.status === 403) {
+        setNeedsLogin(true);
+        setData(null);
+        return;
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = (await res.json()) as OverviewPayload;
+      setNeedsLogin(false);
       setData(json);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load data');
@@ -104,11 +126,19 @@ export default function AdminDashboard() {
     let active = true;
     fetch('/api/admin/overview', { cache: 'no-store' })
       .then(async (res) => {
+        if (res.status === 401 || res.status === 403) {
+          if (active) {
+            setNeedsLogin(true);
+            setData(null);
+          }
+          return null;
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return (await res.json()) as OverviewPayload;
       })
       .then((json) => {
-        if (!active) return;
+        if (!active || !json) return;
+        setNeedsLogin(false);
         setData(json);
         setError(null);
       })
@@ -123,6 +153,84 @@ export default function AdminDashboard() {
       active = false;
     };
   }, []);
+
+  async function handleAdminPasswordLogin(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: adminPassword }),
+      });
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setAdminPassword('');
+      await loadOverview();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Login failed');
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleAdminSendOtp() {
+    setAuthBusy(true);
+    setAuthError(null);
+    setOtpSentMsg(null);
+    try {
+      const res = await fetch('/api/auth/send-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: adminPhone }),
+      });
+      const json = (await res.json()) as { message?: string; error?: string };
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setOtpSentMsg(json.message || '4-digit OTP sent.');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Failed to send OTP');
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleAdminVerifyOtp(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const res = await fetch('/api/auth/verify-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: adminPhone, otp: adminOtp }),
+      });
+      const json = (await res.json()) as {
+        user?: { role?: string };
+        error?: string;
+      };
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      if (json.user?.role !== 'admin') {
+        await fetch('/api/auth/logout', { method: 'POST' });
+        throw new Error(
+          'This phone number is not listed in ADMIN_PHONES in .env.',
+        );
+      }
+      setAdminOtp('');
+      setOtpSentMsg(null);
+      await loadOverview();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Verification failed');
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleLogout() {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    setData(null);
+    setNeedsLogin(true);
+  }
 
   const filteredMemories = useMemo(() => {
     const all = data?.memories ?? [];
@@ -226,6 +334,154 @@ export default function AdminDashboard() {
     { id: 'simulator', label: 'Live Test' },
   ];
 
+  if (needsLogin) {
+    return (
+      <main className="min-h-screen bg-[#F8F7F4] flex items-center justify-center p-5">
+        <div className="w-full max-w-md bg-white border border-[#E7E5E0] rounded-2xl p-7 space-y-5 shadow-sm">
+          <div className="flex items-center gap-3">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/tovi-logo.png"
+              alt="Tovi logo"
+              className="w-11 h-11 rounded-xl shrink-0"
+            />
+            <div>
+              <h1 className="text-xl font-semibold text-[#1C1917]">
+                Tovi Admin Login
+              </h1>
+              <p className="text-xs text-[#78716C]">
+                Sign in to manage users, memories &amp; reminders
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5 bg-[#F3F1EC] p-1 rounded-xl text-sm font-medium">
+            <button
+              type="button"
+              onClick={() => {
+                setLoginMode('password');
+                setAuthError(null);
+              }}
+              className={`py-2 rounded-lg cursor-pointer ${
+                loginMode === 'password'
+                  ? 'bg-[#0F5C5C] text-white'
+                  : 'text-[#57534E]'
+              }`}
+            >
+              Password
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLoginMode('otp');
+                setAuthError(null);
+              }}
+              className={`py-2 rounded-lg cursor-pointer ${
+                loginMode === 'otp'
+                  ? 'bg-[#0F5C5C] text-white'
+                  : 'text-[#57534E]'
+              }`}
+            >
+              Phone OTP
+            </button>
+          </div>
+
+          {authError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800">
+              {authError}
+            </div>
+          )}
+
+          {loginMode === 'password' ? (
+            <form onSubmit={handleAdminPasswordLogin} className="space-y-3">
+              <label className="block text-sm space-y-1">
+                <span className="font-medium text-[#44403C]">
+                  Admin Password
+                </span>
+                <input
+                  type="password"
+                  value={adminPassword}
+                  onChange={(e) => setAdminPassword(e.target.value)}
+                  placeholder="Enter ADMIN_PASSWORD"
+                  className="w-full rounded-xl border border-[#D6D3CD] px-4 py-2.5 text-sm outline-none focus:border-[#0F5C5C]"
+                  required
+                />
+              </label>
+              <button
+                type="submit"
+                disabled={authBusy}
+                className="w-full py-2.5 rounded-xl bg-[#0F5C5C] text-white text-sm font-medium disabled:opacity-50 cursor-pointer"
+              >
+                {authBusy ? 'Signing in...' : 'Sign In'}
+              </button>
+              <p className="text-xs text-[#78716C]">
+                Configure <code className="font-mono">ADMIN_PASSWORD</code> in{' '}
+                <code className="font-mono">.env</code> on the server.
+              </p>
+            </form>
+          ) : (
+            <form onSubmit={handleAdminVerifyOtp} className="space-y-3">
+              <label className="block text-sm space-y-1">
+                <span className="font-medium text-[#44403C]">
+                  Admin Mobile Number
+                </span>
+                <div className="flex gap-2">
+                  <input
+                    type="tel"
+                    value={adminPhone}
+                    onChange={(e) => setAdminPhone(e.target.value)}
+                    placeholder="10-digit number"
+                    className="flex-1 rounded-xl border border-[#D6D3CD] px-4 py-2.5 text-sm outline-none focus:border-[#0F5C5C]"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleAdminSendOtp()}
+                    disabled={authBusy || !adminPhone.trim()}
+                    className="px-3.5 py-2.5 rounded-xl border border-[#0F5C5C] text-[#0F5C5C] text-xs font-semibold whitespace-nowrap disabled:opacity-50 cursor-pointer"
+                  >
+                    Send OTP
+                  </button>
+                </div>
+              </label>
+              {otpSentMsg && (
+                <p className="text-xs rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-amber-900">
+                  {otpSentMsg}
+                </p>
+              )}
+              <label className="block text-sm space-y-1">
+                <span className="font-medium text-[#44403C]">4-Digit OTP</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={4}
+                  value={adminOtp}
+                  onChange={(e) =>
+                    setAdminOtp(e.target.value.replace(/\D/g, '').slice(0, 4))
+                  }
+                  placeholder="1234"
+                  className="w-full rounded-xl border border-[#D6D3CD] px-4 py-2.5 text-sm tracking-[0.35em] font-mono outline-none focus:border-[#0F5C5C]"
+                  required
+                />
+              </label>
+              <button
+                type="submit"
+                disabled={authBusy || adminOtp.length !== 4}
+                className="w-full py-2.5 rounded-xl bg-[#0F5C5C] text-white text-sm font-medium disabled:opacity-50 cursor-pointer"
+              >
+                {authBusy ? 'Verifying...' : 'Verify & Login'}
+              </button>
+              <p className="text-xs text-[#78716C]">
+                Add your phone to <code className="font-mono">ADMIN_PHONES</code>{' '}
+                in <code className="font-mono">.env</code>.
+              </p>
+            </form>
+          )}
+        </div>
+      </main>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col md:flex-row">
       {/* Sidebar */}
@@ -293,12 +549,34 @@ export default function AdminDashboard() {
               {data.gemini.model}
             </p>
           )}
-          <Link
-            href="/privacy"
-            className="inline-block text-[#0F5C5C] hover:underline pt-1"
-          >
-            Privacy Policy →
-          </Link>
+          {data?.auth && (
+            <div className="flex items-center gap-2 pt-1">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  data.auth.msg91Enabled ? 'bg-emerald-500' : 'bg-amber-500'
+                }`}
+              />
+              <span className="text-[11px] text-[#57534E]">
+                {data.auth.msg91Enabled
+                  ? 'MSG91 OTP Live'
+                  : 'OTP Disabled (Any 4 digits)'}
+              </span>
+            </div>
+          )}
+          <div className="flex items-center justify-between pt-2">
+            <Link
+              href="/privacy"
+              className="text-[#0F5C5C] hover:underline"
+            >
+              Privacy Policy →
+            </Link>
+            <button
+              onClick={() => void handleLogout()}
+              className="text-rose-700 hover:underline cursor-pointer"
+            >
+              Sign out
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -652,9 +930,19 @@ export default function AdminDashboard() {
                         key={u.id}
                         className="rounded-xl border border-[#E7E5E0] bg-white p-5 space-y-1.5"
                       >
-                        <h3 className="font-semibold text-[#1C1917]">
-                          {u.name}
-                        </h3>
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="font-semibold text-[#1C1917]">
+                            {u.name}
+                          </h3>
+                          <span className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded-full bg-[#F3F1EC] text-[#57534E]">
+                            {u.role}
+                          </span>
+                        </div>
+                        {u.phone && (
+                          <p className="text-sm font-medium text-[#0F5C5C]">
+                            {u.phone}
+                          </p>
+                        )}
                         <p className="font-mono text-xs text-[#78716C]">
                           {u.id}
                         </p>

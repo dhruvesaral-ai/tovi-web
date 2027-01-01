@@ -1,5 +1,10 @@
+import { requireAuth } from '@/lib/auth';
 import { jsonError, jsonOk, optionsResponse } from '@/lib/http';
-import { deleteReminder, updateReminderStatus } from '@/lib/store';
+import {
+  deleteReminder,
+  getReminderById,
+  updateReminderStatus,
+} from '@/lib/store';
 import type { ReminderStatus } from '@/lib/types';
 
 export async function OPTIONS() {
@@ -10,7 +15,16 @@ export async function PATCH(
   req: Request,
   context: { params: Promise<{ id: string }> },
 ) {
+  const { auth, error } = requireAuth(req);
+  if (error) return error;
+
   const { id } = await context.params;
+  const existing = getReminderById(id);
+  if (!existing) return jsonError('Reminder not found.', 404);
+  if (auth.role !== 'admin' && existing.userId !== auth.sub) {
+    return jsonError('Forbidden.', 403);
+  }
+
   try {
     const body = (await req.json()) as { status?: ReminderStatus };
     const allowed: ReminderStatus[] = [
@@ -31,11 +45,19 @@ export async function PATCH(
 }
 
 export async function DELETE(
-  _req: Request,
+  req: Request,
   context: { params: Promise<{ id: string }> },
 ) {
+  const { auth, error } = requireAuth(req);
+  if (error) return error;
+
   const { id } = await context.params;
-  const deleted = deleteReminder(id);
-  if (!deleted) return jsonError('Reminder not found.', 404);
+  const existing = getReminderById(id);
+  if (!existing) return jsonError('Reminder not found.', 404);
+  if (auth.role !== 'admin' && existing.userId !== auth.sub) {
+    return jsonError('Forbidden.', 403);
+  }
+
+  deleteReminder(id);
   return jsonOk({ deleted: true, id });
 }

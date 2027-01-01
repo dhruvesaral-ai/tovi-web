@@ -1,3 +1,4 @@
+import { getAuthConfig, requireAdmin } from '@/lib/auth';
 import { getGeminiConfig } from '@/lib/gemini';
 import { jsonOk, optionsResponse } from '@/lib/http';
 import { readDb, stripEmbedding } from '@/lib/store';
@@ -6,9 +7,13 @@ export async function OPTIONS() {
   return optionsResponse();
 }
 
-export async function GET() {
+export async function GET(req: Request) {
+  const { error } = requireAdmin(req);
+  if (error) return error;
+
   const db = readDb();
   const gemini = getGeminiConfig();
+  const auth = getAuthConfig();
 
   const memoriesWithEmbeddings = db.memories.filter(
     (m) => Array.isArray(m.embedding) && m.embedding.length > 0,
@@ -16,6 +21,7 @@ export async function GET() {
 
   return jsonOk({
     gemini,
+    auth,
     stats: {
       users: db.users.length,
       memories: db.memories.length,

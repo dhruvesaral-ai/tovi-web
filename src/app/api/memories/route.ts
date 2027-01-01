@@ -1,3 +1,4 @@
+import { requireAuth } from '@/lib/auth';
 import { generateEmbedding } from '@/lib/gemini';
 import { jsonError, jsonOk, optionsResponse } from '@/lib/http';
 import { addMemory, listMemories, stripEmbedding, upsertUser } from '@/lib/store';
@@ -8,13 +9,21 @@ export async function OPTIONS() {
 }
 
 export async function GET(req: Request) {
+  const { auth, error } = requireAuth(req);
+  if (error) return error;
+
   const { searchParams } = new URL(req.url);
-  const userId = searchParams.get('userId') || undefined;
-  const memories = listMemories(userId).map(stripEmbedding);
+  const requestedUserId = searchParams.get('userId')?.trim() || undefined;
+  const effectiveUserId =
+    auth.role === 'admin' ? requestedUserId : auth.sub;
+  const memories = listMemories(effectiveUserId).map(stripEmbedding);
   return jsonOk({ memories });
 }
 
 export async function POST(req: Request) {
+  const { auth, error } = requireAuth(req);
+  if (error) return error;
+
   try {
     const body = (await req.json()) as {
       userId?: string;
@@ -27,7 +36,10 @@ export async function POST(req: Request) {
     const text = body.summary?.trim() || body.rawText?.trim();
     if (!text) return jsonError('Memory summary or rawText is required.');
 
-    const userId = body.userId?.trim() || 'default-user';
+    const userId =
+      auth.role === 'admin' && body.userId?.trim()
+        ? body.userId.trim()
+        : auth.sub;
     upsertUser({ id: userId });
 
     const subject = body.subject?.trim() || text.slice(0, 32);

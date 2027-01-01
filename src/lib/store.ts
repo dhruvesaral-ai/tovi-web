@@ -12,6 +12,7 @@ import type {
   SupportedLanguage,
   ToviDatabase,
   ToviUser,
+  UserRole,
 } from './types';
 
 const DATA_DIR = path.join(process.cwd(), 'data');
@@ -40,7 +41,12 @@ export function readDb(): ToviDatabase {
     const raw = readFileSync(DB_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<ToviDatabase>;
     return {
-      users: Array.isArray(parsed.users) ? parsed.users : [],
+      users: Array.isArray(parsed.users)
+        ? parsed.users.map((u) => ({
+            ...u,
+            role: u.role === 'admin' ? 'admin' : 'user',
+          }))
+        : [],
       memories: Array.isArray(parsed.memories) ? parsed.memories : [],
       reminders: Array.isArray(parsed.reminders) ? parsed.reminders : [],
       conversations: Array.isArray(parsed.conversations)
@@ -65,8 +71,49 @@ export function stripEmbedding(
   return rest;
 }
 
+export function getUserById(id: string): ToviUser | null {
+  return readDb().users.find((u) => u.id === id) ?? null;
+}
+
+export function findOrCreateUserByPhone(
+  phone: string,
+  options?: { name?: string; preferredLanguage?: SupportedLanguage; role?: UserRole },
+): ToviUser {
+  const db = readDb();
+  const now = new Date().toISOString();
+  const existing = db.users.find((u) => u.phone === phone);
+
+  if (existing) {
+    if (options?.name?.trim()) existing.name = options.name.trim();
+    if (options?.preferredLanguage) {
+      existing.preferredLanguage = options.preferredLanguage;
+    }
+    if (options?.role) {
+      existing.role = options.role;
+    }
+    existing.lastActiveAt = now;
+    writeDb(db);
+    return existing;
+  }
+
+  const created: ToviUser = {
+    id: `usr_${randomUUID().slice(0, 12)}`,
+    phone,
+    role: options?.role || 'user',
+    name: options?.name?.trim() || 'Friend',
+    preferredLanguage: options?.preferredLanguage || 'hinglish',
+    createdAt: now,
+    lastActiveAt: now,
+  };
+  db.users.push(created);
+  writeDb(db);
+  return created;
+}
+
 export function upsertUser(input: {
   id?: string;
+  phone?: string;
+  role?: UserRole;
   name?: string;
   preferredLanguage?: SupportedLanguage;
 }): ToviUser {
@@ -77,6 +124,8 @@ export function upsertUser(input: {
 
   if (existing) {
     if (input.name?.trim()) existing.name = input.name.trim();
+    if (input.phone?.trim()) existing.phone = input.phone.trim();
+    if (input.role) existing.role = input.role;
     if (input.preferredLanguage) {
       existing.preferredLanguage = input.preferredLanguage;
     }
@@ -87,6 +136,8 @@ export function upsertUser(input: {
 
   const created: ToviUser = {
     id: userId,
+    phone: input.phone?.trim(),
+    role: input.role || 'user',
     name: input.name?.trim() || 'Friend',
     preferredLanguage: input.preferredLanguage || 'hinglish',
     createdAt: now,
@@ -186,6 +237,16 @@ export function addMemory(input: {
   return record;
 }
 
+export function getMemoryById(id: string): MemoryRecord | null {
+  return readDb().memories.find((m) => m.id === id) ?? null;
+}
+
+export function getMemoryByPhotoFilename(filename: string): MemoryRecord | null {
+  const safeName = path.basename(filename);
+  const targetUrl = `/api/photos/${safeName}`;
+  return readDb().memories.find((m) => m.photoUrl === targetUrl) ?? null;
+}
+
 export function listMemories(userId?: string): MemoryRecord[] {
   const all = readDb().memories;
   const filtered = userId ? all.filter((m) => m.userId === userId) : all;
@@ -237,6 +298,10 @@ export function addReminder(input: {
   db.reminders.unshift(record);
   writeDb(db);
   return record;
+}
+
+export function getReminderById(id: string): ReminderRecord | null {
+  return readDb().reminders.find((r) => r.id === id) ?? null;
 }
 
 export function listReminders(userId?: string): ReminderRecord[] {
