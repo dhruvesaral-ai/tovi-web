@@ -13,6 +13,8 @@ export interface GeminiConfig {
   fallbackModels: string[];
   embeddingModel: string;
   transcribeModel: string;
+  liveModel: string;
+  liveVoice: string;
 }
 
 export interface ParsedAssistantAction {
@@ -53,6 +55,8 @@ export function getGeminiConfig(): GeminiConfig {
       process.env.GEMINI_EMBEDDING_MODEL?.trim() || 'gemini-embedding-2',
     transcribeModel:
       process.env.GEMINI_TRANSCRIBE_MODEL?.trim() || 'gemini-3.5-transcribe',
+    liveModel: process.env.GEMINI_LIVE_MODEL?.trim() || 'gemini-live-1',
+    liveVoice: process.env.GEMINI_LIVE_VOICE?.trim() || 'Fola',
   };
 }
 
