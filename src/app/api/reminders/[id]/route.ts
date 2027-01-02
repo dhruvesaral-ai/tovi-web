@@ -1,3 +1,4 @@
+import { deleteReminderAudioFile } from '@/lib/audio';
 import { requireAuth } from '@/lib/auth';
 import { jsonError, jsonOk, optionsResponse } from '@/lib/http';
 import {
@@ -59,5 +60,6 @@ export async function DELETE(
   }
 
   await deleteReminder(id);
+  deleteReminderAudioFile(id);
   return jsonOk({ deleted: true, id });
 }

@@ -1,6 +1,12 @@
+import { pregenerateReminderAudio } from '@/lib/audio';
 import { requireAuth } from '@/lib/auth';
 import { jsonError, jsonOk, optionsResponse } from '@/lib/http';
-import { addReminder, listReminders, upsertUser } from '@/lib/store';
+import {
+  addReminder,
+  getUserById,
+  listReminders,
+  upsertUser,
+} from '@/lib/store';
 import type { ReminderRepeat } from '@/lib/types';
 
 export async function OPTIONS() {
@@ -45,6 +51,12 @@ export async function POST(req: Request) {
       triggerAtIso: body.triggerAtIso,
       repeat: body.repeat || 'none',
     });
+    const owner = await getUserById(userId);
+    pregenerateReminderAudio(
+      reminder.id,
+      reminder.speakText,
+      owner?.preferredLanguage || 'hinglish',
+    );
     return jsonOk({ reminder }, 201);
   } catch (err) {
     return jsonError(err instanceof Error ? err.message : 'Invalid body');

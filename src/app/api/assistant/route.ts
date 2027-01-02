@@ -1,3 +1,4 @@
+import { pregenerateReminderAudio } from '@/lib/audio';
 import { requireAuth } from '@/lib/auth';
 import {
   answerMemoryQuestionWithGemini,
@@ -186,6 +187,11 @@ export async function POST(req: Request) {
         triggerAtIso: parsed.reminder.triggerAtIso,
         repeat: parsed.reminder.repeat,
       });
+      pregenerateReminderAudio(
+        created.id,
+        created.speakText,
+        user.preferredLanguage,
+      );
       response.createdReminder = created;
     } else if (parsed.intent === 'ASK_MEMORY') {
       const query = parsed.searchQuery || userTranscript;

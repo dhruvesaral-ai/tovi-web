@@ -1,3 +1,4 @@
+import { pregenerateReminderAudio } from '@/lib/audio';
 import { requireAuth } from '@/lib/auth';
 import { generateEmbedding } from '@/lib/gemini';
 import { jsonError, jsonOk, optionsResponse } from '@/lib/http';
@@ -141,6 +142,12 @@ export async function POST(req: Request) {
         triggerAtIso,
         repeat,
       });
+      const user = await upsertUser({ id: auth.sub });
+      pregenerateReminderAudio(
+        created.id,
+        created.speakText,
+        user.preferredLanguage,
+      );
 
       await appendConversation({
         userId: auth.sub,
