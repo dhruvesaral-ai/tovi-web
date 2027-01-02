@@ -535,6 +535,37 @@ export async function deleteMemory(id: string): Promise<boolean> {
   return true;
 }
 
+const SEARCH_STOP_WORDS = new Set([
+  // English
+  'the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'can', 'had', 'her',
+  'was', 'one', 'our', 'out', 'has', 'have', 'been', 'were', 'they', 'their',
+  'what', 'when', 'where', 'which', 'who', 'will', 'with', 'would', 'about',
+  'did', 'put', 'kept', 'keep', 'tell', 'find', 'show', 'remember', 'saved',
+  'save', 'said', 'please', 'this', 'that', 'from', 'into', 'your', 'mine',
+  // Hinglish
+  'kaha', 'kahan', 'kidhar', 'hai', 'hain', 'tha', 'thi', 'the', 'mera',
+  'meri', 'mere', 'maine', 'mene', 'apna', 'apni', 'apne', 'kya', 'kab',
+  'kaun', 'kaise', 'kuch', 'koi', 'rakha', 'rakhi', 'rakhe', 'diya', 'diye',
+  'batao', 'bata', 'bataiye', 'yaad', 'haan', 'nahi', 'nahin', 'pe', 'par',
+  'mein', 'me', 'se', 'ko', 'ka', 'ki', 'ke', 'tha', 'aur', 'bhi', 'woh',
+  'yeh', 'abhi', 'phir', 'fir', 'wala', 'wali', 'wale', 'hoga', 'hogi',
+  // Hindi (Devanagari)
+  'कहाँ', 'कहा', 'किधर', 'है', 'हैं', 'था', 'थी', 'थे', 'मेरा', 'मेरी', 'मेरे',
+  'मैंने', 'अपना', 'अपनी', 'अपने', 'क्या', 'कब', 'कौन', 'कैसे', 'कुछ', 'कोई',
+  'रखा', 'रखी', 'रखे', 'दिया', 'दिए', 'बताओ', 'बता', 'बताइए', 'याद', 'हाँ',
+  'नहीं', 'पर', 'में', 'से', 'को', 'का', 'की', 'के', 'और', 'भी', 'वह', 'यह',
+]);
+
+function extractSearchTokens(query: string): string[] {
+  const cleaned = query
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+  const meaningful = cleaned.filter((t) => !SEARCH_STOP_WORDS.has(t));
+  return meaningful.length > 0 ? meaningful : cleaned;
+}
+
 /**
  * Hybrid search using pgvector cosine distance (<=>) via Prisma $queryRaw,
  * combined with multilingual keyword overlap and a recency boost.
@@ -545,11 +576,7 @@ export async function searchMemoriesForUser(
   queryEmbedding?: number[],
   limit = 8,
 ): Promise<MemoryRecord[]> {
-  const qTokens = query
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-    .split(/\s+/)
-    .filter((t) => t.length >= 2);
+  const qTokens = extractSearchTokens(query);
 
   if (isPostgresEnabled()) {
     const prisma = getPrisma();
@@ -576,7 +603,7 @@ export async function searchMemoriesForUser(
           LIMIT 200
         `;
 
-    const scored = rows.map((row, index) => {
+    const scored = rows.map((row) => {
       const memory = mapRawMemory(row);
       const haystack = [
         memory.subject,
@@ -594,28 +621,31 @@ export async function searchMemoriesForUser(
       }
       const keywordScore = qTokens.length > 0 ? keywordHits / qTokens.length : 0;
       const vectorScore = Number(row.vector_score ?? 0);
-      const recencyBoost = Math.max(0, 0.08 - index * 0.005);
+      const ageDays = Math.max(
+        0,
+        (Date.now() - new Date(memory.updatedAt).getTime()) /
+          (1000 * 60 * 60 * 24),
+      );
+      // Gentle tie-breaker favoring newer memories when scores are close
+      const recencyBoost = Math.max(0, 0.05 - ageDays * 0.002);
       const total = vectorScore * 0.65 + keywordScore * 0.35 + recencyBoost;
 
-      return { memory, total, hasMatch: keywordHits > 0 || vectorScore > 0.35 };
+      // Require a genuine keyword match OR strong semantic similarity
+      const hasMatch = keywordHits > 0 || vectorScore >= 0.58;
+
+      return { memory, total, hasMatch };
     });
 
-    const matched = scored
+    return scored
       .filter((s) => s.hasMatch)
       .sort((a, b) => b.total - a.total)
       .slice(0, limit)
       .map((s) => s.memory);
-
-    if (matched.length > 0) return matched;
-    return rows
-      .sort((a, b) => toIso(b.updated_at).localeCompare(toIso(a.updated_at)))
-      .slice(0, limit)
-      .map(mapRawMemory);
   }
 
   // JSON fallback
   const memories = await listMemories(userId);
-  const scored = memories.map((memory, index) => {
+  const scored = memories.map((memory) => {
     const haystack = [
       memory.subject,
       memory.summary,
@@ -632,19 +662,22 @@ export async function searchMemoriesForUser(
     }
     const keywordScore = qTokens.length > 0 ? keywordHits / qTokens.length : 0;
     const vectorScore = cosineSimilarity(memory.embedding, queryEmbedding);
-    const recencyBoost = Math.max(0, 0.08 - index * 0.005);
+    const ageDays = Math.max(
+      0,
+      (Date.now() - new Date(memory.updatedAt).getTime()) /
+        (1000 * 60 * 60 * 24),
+    );
+    const recencyBoost = Math.max(0, 0.05 - ageDays * 0.002);
     const total = vectorScore * 0.65 + keywordScore * 0.35 + recencyBoost;
-    return { memory, total, hasMatch: keywordHits > 0 || vectorScore > 0.35 };
+    const hasMatch = keywordHits > 0 || vectorScore >= 0.58;
+    return { memory, total, hasMatch };
   });
 
-  const matched = scored
+  return scored
     .filter((s) => s.hasMatch)
     .sort((a, b) => b.total - a.total)
     .slice(0, limit)
     .map((s) => s.memory);
-
-  if (matched.length > 0) return matched;
-  return memories.slice(0, limit);
 }
 
 // -------------------- Reminders --------------------
