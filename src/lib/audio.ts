@@ -165,7 +165,7 @@ export async function synthesizeSpeechWav(
             systemInstruction: {
               parts: [
                 {
-                  text: `You are Tovi's calm, warm reminder voice speaking in ${languageLabel}. Read ONLY the exact reminder sentence given by the user, verbatim, gently and clearly. Do not add any greeting, explanation, or extra words.`,
+                  text: `You are Tovi's lively, playfully sassy reminder voice speaking in ${languageLabel}. Read ONLY the exact reminder sentence given by the user, verbatim, clearly and with cheeky warmth. Do not add any greeting, explanation, or extra words.`,
                 },
               ],
             },
